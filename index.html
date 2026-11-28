@@ -376,6 +376,16 @@ input[type=time],input[type=date],input[type=month]{min-width:0;max-width:100%;p
 .btn-row{display:flex;gap:10px;}
 .btn-row .btn{margin-top:0;}
 
+/* ---------- vlastní dialog (místo alert/confirm – fungují i v náhledu) ---------- */
+.app-dlg{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.42);opacity:0;transition:opacity .15s;}
+.app-dlg.show{opacity:1;}
+.app-dlg-box{width:100%;max-width:320px;background:var(--card);color:var(--text);border-radius:20px;padding:22px 18px 14px;box-shadow:0 20px 50px rgba(0,0,0,.3);transform:scale(.96);transition:transform .15s;}
+.app-dlg.show .app-dlg-box{transform:scale(1);}
+.app-dlg-msg{font-size:16px;line-height:1.4;text-align:center;white-space:pre-line;margin-bottom:16px;}
+.app-dlg-btns{display:flex;flex-direction:column;gap:8px;}
+.app-dlg-btns .btn{margin-top:0;}
+.app-dlg-btns .btn-danger{background:var(--danger-light);font-weight:600;}
+
 /* Modal */
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100;display:none;}
 .modal-overlay.active{display:block;}
@@ -552,8 +562,8 @@ input[type=time],input[type=date],input[type=month]{min-width:0;max-width:100%;p
   <button class="btn btn-danger" id="btnWipeAll" style="text-align:left;padding-left:0;">Smazat vše</button>
 
   <div class="section-title">O appce</div>
-  <div class="about-row"><span>Verze appky</span><span class="about-val">2.14</span></div>
-  <div class="about-row"><span>Poslední změna</span><span class="about-val">16. 9. 2026</span></div>
+  <div class="about-row"><span>Verze appky</span><span class="about-val">2.16</span></div>
+  <div class="about-row"><span>Poslední změna</span><span class="about-val">28. 11. 2026</span></div>
 </div>
 
 <!-- TABBAR -->
@@ -1815,10 +1825,12 @@ function hmToMinutes(hId, mId){
 
 function submitForm(){
   var data = collectFormData();
-  if(!data.datum){ alert("Vyplň prosím datum."); return; }
+  if(!data.datum){ appAlert("Vyplň prosím datum."); return; }
   var idx = records.findIndex(function(r){ return r.id === data.id; });
   /* ruční „hotovo bez času návratu“ přežije editaci, dokud čas návratu není doplněn */
   if(idx >= 0 && records[idx].dokoncenoRucne && missingParts(data).length) data.dokoncenoRucne = true;
+  /* ruční „vyřízeno (odvezl si sám / jiná firma)“ u úschovy přežije editaci, dokud úschova zůstává zapnutá */
+  if(idx >= 0 && data.komplikace.uschova && records[idx].komplikace && records[idx].komplikace.uschovaUzavrena) data.komplikace.uschovaUzavrena = true;
   var wasOpen = idx >= 0 ? isOpenTrip(records[idx]) : false;
   if(idx >= 0) records[idx] = data; else records.push(data);
   save();
@@ -1829,12 +1841,15 @@ function submitForm(){
 
 function deleteTrip(){
   if(!editingId) return;
-  if(!confirm("Opravdu smazat tuto jízdu?")) return;
-  records = records.filter(function(r){ return r.id !== editingId; });
-  save();
-  renderAll();
-  closeForm();
-  closeDetail();
+  var id = editingId;
+  appConfirm("Opravdu smazat tuto jízdu?", "Smazat", true).then(function(ok){
+    if(!ok) return;
+    records = records.filter(function(r){ return r.id !== id; });
+    save();
+    renderAll();
+    closeForm();
+    closeDetail();
+  });
 }
 
 /* ---------- export / import ---------- */
@@ -1898,8 +1913,17 @@ function importJsonFile(file){
       var incoming = data.records || data;
       if(!Array.isArray(incoming)) throw new Error("bad format");
       incoming.forEach(normalizeRecord);
-      var mode = confirm("Klikni OK pro PŘIDÁNÍ k stávajícím záznamům, nebo Zrušit pro NAHRAZENÍ všech dat touto zálohou.");
-      if(mode){
+    }catch(e){
+      appAlert("Soubor se nepodařilo načíst. Zkontroluj, že jde o platnou JSON zálohu.");
+      return;
+    }
+    appDialog("Jak naložit se zálohou?\nPřidat = doplní k stávajícím jízdám.\nNahradit = smaže současná data a dá tam zálohu.", [
+      {label:"Přidat k stávajícím", value:"add", style:"primary"},
+      {label:"Nahradit vše", value:"replace", style:"danger"},
+      {label:"Zrušit", value:null}
+    ]).then(function(mode){
+      if(!mode) return;
+      if(mode === "add"){
         var existingIds = {};
         records.forEach(function(r){ existingIds[r.id] = true; });
         incoming.forEach(function(r){ if(!existingIds[r.id]) records.push(r); });
@@ -1910,10 +1934,8 @@ function importJsonFile(file){
       save(); saveSettings();
       renderAll();
       loadSettingsUI();
-      alert("Import dokončen. Záznamů celkem: " + records.length);
-    }catch(e){
-      alert("Soubor se nepodařilo načíst. Zkontroluj, že jde o platnou JSON zálohu.");
-    }
+      appAlert("Import dokončen. Záznamů celkem: " + records.length);
+    });
   };
   reader.readAsText(file);
 }
@@ -2007,16 +2029,18 @@ document.getElementById("btnSaveSettings").addEventListener("click", function(){
   settings.defaultVozidlo = document.getElementById("settingDefaultVozidlo").value.trim();
   renderVozidloQuick();
   saveSettings();
-  alert("Uloženo.");
+  appAlert("Uloženo.");
 });
 document.getElementById("btnWipeAll").addEventListener("click", function(){
-  if(confirm("Opravdu smazat úplně všechna data? Tuto akci nelze vrátit zpět.")){
-    if(confirm("Fakt? Naposledy se ptám.")){
+  appConfirm("Opravdu smazat úplně všechna data? Tuto akci nelze vrátit zpět.", "Smazat vše", true).then(function(ok){
+    if(!ok) return;
+    return appConfirm("Fakt? Naposledy se ptám.", "Ano, smazat", true).then(function(ok2){
+      if(!ok2) return;
       records = [];
       save();
       renderAll();
-    }
-  }
+    });
+  });
 });
 
 /* ---------- init ---------- */
@@ -2115,6 +2139,33 @@ if("serviceWorker" in navigator){
   window.addEventListener("load", function(){
     navigator.serviceWorker.register("service-worker.js").catch(function(){});
   });
+}
+</script>
+<script>
+/* vlastní náhrada alert/confirm. buttons: [{label, value, style:"primary"|"secondary"|"danger"}] */
+function appDialog(msg, buttons){
+  return new Promise(function(resolve){
+    var wrap = document.createElement("div");
+    wrap.className = "app-dlg";
+    var box = document.createElement("div"); box.className = "app-dlg-box";
+    var m = document.createElement("div"); m.className = "app-dlg-msg"; m.textContent = msg;
+    var bw = document.createElement("div"); bw.className = "app-dlg-btns";
+    function done(v){ wrap.classList.remove("show"); setTimeout(function(){ wrap.remove(); }, 150); resolve(v); }
+    buttons.forEach(function(b){
+      var el = document.createElement("button"); el.type = "button";
+      el.className = "btn btn-" + (b.style || "secondary"); el.textContent = b.label;
+      el.addEventListener("click", function(){ done(b.value); });
+      bw.appendChild(el);
+    });
+    wrap.addEventListener("click", function(e){ if(e.target === wrap) done(buttons[buttons.length-1].value); });
+    box.appendChild(m); box.appendChild(bw); wrap.appendChild(box);
+    document.body.appendChild(wrap);
+    requestAnimationFrame(function(){ wrap.classList.add("show"); });
+  });
+}
+function appAlert(msg){ return appDialog(msg, [{label:"OK", value:true, style:"primary"}]); }
+function appConfirm(msg, okLabel, danger){
+  return appDialog(msg, [{label:okLabel||"OK", value:true, style:danger?"danger":"primary"},{label:"Zrušit", value:false}]);
 }
 </script>
 </body>
